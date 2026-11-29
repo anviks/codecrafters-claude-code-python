@@ -5,8 +5,11 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 from openai import OpenAI
+
+from .lsp_client import LSPClient
 
 API_KEY = os.getenv("OPENROUTER_API_KEY")
 BASE_URL = os.getenv("OPENROUTER_BASE_URL", default="https://openrouter.ai/api/v1")
@@ -89,6 +92,34 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "LSP",
+            "description": "Returns the file, line, and character where a symbol is defined.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "operation": {"type": "string", "enum": ["goToDefinition"]},
+                    "filePath": {
+                        "type": "string",
+                        "description": "Absolute path, or a path relative to the agent's current working directory.",
+                    },
+                    "line": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "1-based line number of the symbol.",
+                    },
+                    "character": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "1-based character offset in UTF-16 code units (same as character count for ASCII).",
+                    },
+                },
+                "required": ["operation", "filePath", "line", "character"],
+            },
+        },
+    },
 ]
 
 
@@ -112,6 +143,13 @@ def apply_skill(skill: str, args: list[str]) -> str:
 
 
 def run_agent_loop(client: OpenAI, messages: list[dict[str, str]]):
+    try:
+        lsp_client = LSPClient.from_environment()
+        if lsp_client:
+            print("LSP client connected", file=sys.stderr)
+    except Exception as e:
+        print(f"Error initializing LSP client: {e}", file=sys.stderr)
+
     while True:
         chat = client.chat.completions.create(
             model="anthropic/claude-haiku-4.5",
@@ -185,6 +223,16 @@ def run_agent_loop(client: OpenAI, messages: list[dict[str, str]]):
                     messages.append(
                         {"role": "tool", "tool_call_id": call.id, "content": body}
                     )
+            elif call.function.name == "LSP":
+                args = json.loads(call.function.arguments)
+
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call.id,
+                        "content": "LSP is not implemented yet",
+                    }
+                )
 
 
 def main():
