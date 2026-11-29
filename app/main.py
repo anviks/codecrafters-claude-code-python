@@ -92,9 +92,18 @@ TOOLS = [
 ]
 
 
-def apply_skill(skill: str, args: list[str]) -> str:
+def parse_skill(skill: str):
+    """Parse skill's frontmatter into a dict and return it alongside the body's template"""
     skill_text = (SKILLS_PATH / skill / "SKILL.md").read_text()
-    body = re.sub(r"---\n.*\n.*\n---\n\n", "", skill_text)
+    meta_str, _, body = skill_text.partition("\n\n")
+    meta = [line.partition(":") for line in meta_str.splitlines()]
+
+    return {k.strip(): v.strip() for k, sep, v in meta if sep}, body
+
+
+def apply_skill(skill: str, args: list[str]) -> str:
+    """Interpolate arguments into a skill's body and return the result"""
+    _, body = parse_skill(skill)
 
     for i, arg in enumerate(args):
         body = body.replace(f"$ARGUMENTS[{i}]", arg).replace(f"${i}", arg)
@@ -102,45 +111,7 @@ def apply_skill(skill: str, args: list[str]) -> str:
     return body.replace("$ARGUMENTS", " ".join(args))
 
 
-def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("-p", required=True)
-    cli_args = p.parse_args()
-
-    if not API_KEY:
-        raise RuntimeError("OPENROUTER_API_KEY is not set")
-
-    client = OpenAI(api_key=API_KEY, base_url=BASE_URL)
-
-    system_prompt = ""
-    if SKILLS_PATH.exists():
-        system_prompt += "You have access to the following skills:\n"
-        for skill in SKILLS_PATH.iterdir():
-            skill_text = (skill / "SKILL.md").read_text()
-            system_prompt += "\n- " + ": ".join(
-                re.search(
-                    r"---\nname: (.*)\ndescription: (.*)\n---", skill_text
-                ).groups()
-            )
-        system_prompt += "\n\nIf a skill matches the user's request, call the Skill tool with its name and follow the instructions it returns."
-
-    prompt: str = cli_args.p
-    args = prompt.split(" ")
-
-    messages = [
-        {"role": "system", "content": system_prompt},
-    ]
-
-    is_skill = lambda x: x.startswith("/")
-    if is_skill(prompt):
-        skills = list(itertools.takewhile(is_skill, args))
-        args = list(itertools.dropwhile(is_skill, args))
-
-        for skill in skills:
-            messages.append({"role": "user", "content": apply_skill(skill[1:], args)})
-    else:
-        messages.append({"role": "user", "content": prompt})
-
+def run_agent_loop(client: OpenAI, messages: list[dict[str, str]]):
     while True:
         chat = client.chat.completions.create(
             model="anthropic/claude-haiku-4.5",
@@ -156,8 +127,7 @@ def main():
         messages.append(choice.message)
 
         if not calls:
-            print(choice.message.content)
-            break
+            return choice.message.content
 
         for call in calls:
             if call.function.name == "Read":
@@ -196,16 +166,65 @@ def main():
                 )
             elif call.function.name == "Skill":
                 args = json.loads(call.function.arguments)
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": call.id,
-                        "content": apply_skill(
-                            args["name"],
-                            args["args"].split(" ") if "args" in args else [],
-                        ),
-                    }
+
+                meta, _ = parse_skill(args["name"])
+                body = apply_skill(
+                    args["name"], args["args"].split(" ") if "args" in args else []
                 )
+                msg = {"role": "user", "content": body}
+
+                if "context" in meta and meta["context"] == "fork":
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call.id,
+                            "content": run_agent_loop(client, [msg]),
+                        }
+                    )
+                else:
+                    messages.append(
+                        {"role": "tool", "tool_call_id": call.id, "content": body}
+                    )
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("-p", required=True)
+    cli_args = p.parse_args()
+
+    if not API_KEY:
+        raise RuntimeError("OPENROUTER_API_KEY is not set")
+
+    client = OpenAI(api_key=API_KEY, base_url=BASE_URL)
+
+    system_prompt = ""
+    if SKILLS_PATH.exists():
+        system_prompt += "You have access to the following skills:\n"
+        for skill in SKILLS_PATH.iterdir():
+            meta, _ = parse_skill(skill.name)
+            system_prompt += f"\n- {meta['name']}: {meta['description']}"
+        system_prompt += "\n\nIf a skill matches the user's request, call the Skill tool with its name and follow the instructions it returns."
+
+    prompt: str = cli_args.p
+    args = prompt.split(" ")
+
+    messages = [
+        {"role": "system", "content": system_prompt},
+    ]
+
+    is_skill = lambda x: x.startswith("/")
+    if is_skill(prompt):
+        skills = list(itertools.takewhile(is_skill, args))
+        args = list(itertools.dropwhile(is_skill, args))
+
+        for skill in skills:
+            # Not sure what should happen here when skill has "context: fork"
+            body = apply_skill(skill[1:], args)
+            messages.append({"role": "user", "content": body})
+    else:
+        messages.append({"role": "user", "content": prompt})
+
+    print(run_agent_loop(client, messages))
 
 
 if __name__ == "__main__":
