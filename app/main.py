@@ -1,4 +1,5 @@
 import argparse
+from collections import defaultdict
 import itertools
 import json
 import os
@@ -99,7 +100,10 @@ TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "operation": {"type": "string", "enum": ["goToDefinition"]},
+                    "operation": {
+                        "type": "string",
+                        "enum": ["goToDefinition", "findReferences"],
+                    },
                     "filePath": {
                         "type": "string",
                         "description": "Absolute path, or a path relative to the agent's current working directory.",
@@ -244,30 +248,71 @@ def run_agent_loop(client: OpenAI, messages: list[dict[str, str]]):
                     },
                 )
 
-                response = lsp_client.call(
-                    "request",
-                    {
-                        "method": "textDocument/definition",
-                        "params": {
-                            "textDocument": {
-                                "uri": (Path.cwd() / args["filePath"]).as_uri()
-                            },
-                            "position": {
-                                "line": args["line"] - 1,
-                                "character": args["character"] - 1,
+                if args["operation"] == "goToDefinition":
+                    response = lsp_client.call(
+                        "request",
+                        {
+                            "method": "textDocument/definition",
+                            "params": {
+                                "textDocument": {
+                                    "uri": (Path.cwd() / args["filePath"]).as_uri()
+                                },
+                                "position": {
+                                    "line": args["line"] - 1,
+                                    "character": args["character"] - 1,
+                                },
                             },
                         },
-                    },
-                )
+                    )
 
-                start = response["range"]["start"]
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": call.id,
-                        "content": f"{response["uri"].removeprefix(Path.cwd().as_uri() + '/')} at {start["line"] + 1}:{start["character"] + 1}",
-                    }
-                )
+                    start = response["range"]["start"]
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call.id,
+                            "content": f"{response["uri"].removeprefix(Path.cwd().as_uri() + '/')} at {start["line"]+1}:{start["character"]+1}",
+                        }
+                    )
+                elif args["operation"] == "findReferences":
+                    response = lsp_client.call(
+                        "request",
+                        {
+                            "method": "textDocument/references",
+                            "params": {
+                                "textDocument": {
+                                    "uri": (Path.cwd() / args["filePath"]).as_uri()
+                                },
+                                "position": {
+                                    "line": args["line"] - 1,
+                                    "character": args["character"] - 1,
+                                },
+                                "context": {"includeDeclaration": True},
+                            },
+                        },
+                    )
+
+                    report = defaultdict(list)
+                    for location in response:
+                        report[location["uri"]].append(location)
+
+                    content = f"Found {len(response)} references across {len(report)} files:\n"
+
+                    for uri, locations in report.items():
+                        content += f"\n{uri.removeprefix(Path.cwd().as_uri() + '/')}:\n"
+
+                        for loc in locations:
+                            start = loc["range"]["start"]
+                            content += (
+                                f"  Line {start["line"]+1}:{start["character"]+1}\n"
+                            )
+
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call.id,
+                            "content": content,
+                        }
+                    )
 
 
 def main():
