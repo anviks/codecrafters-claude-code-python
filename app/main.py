@@ -154,6 +154,8 @@ def run_agent_loop(client: OpenAI, messages: list[dict[str, str]]):
         print(f"Error initializing LSP client: {e}", file=sys.stderr)
         raise
 
+    opened_files = set()
+
     while True:
         chat = client.chat.completions.create(
             model="anthropic/claude-haiku-4.5",
@@ -232,21 +234,24 @@ def run_agent_loop(client: OpenAI, messages: list[dict[str, str]]):
                     raise RuntimeError("CODECRAFTERS_LSP_URL not set")
 
                 args = json.loads(call.function.arguments)
+                file_path: Path = Path.cwd() / args["filePath"]
 
-                lsp_client.call(
-                    "notify",
-                    {
-                        "method": "textDocument/didOpen",
-                        "params": {
-                            "textDocument": {
-                                "uri": (Path.cwd() / args["filePath"]).as_uri(),
-                                "languageId": "python",
-                                "version": 1,
-                                "text": (Path.cwd() / args["filePath"]).read_text(),
+                if file_path not in opened_files:
+                    lsp_client.call(
+                        "notify",
+                        {
+                            "method": "textDocument/didOpen",
+                            "params": {
+                                "textDocument": {
+                                    "uri": file_path.as_uri(),
+                                    "languageId": "python",
+                                    "version": 1,
+                                    "text": file_path.read_text(),
+                                },
                             },
                         },
-                    },
-                )
+                    )
+                    opened_files.add(file_path)
 
                 if args["operation"] == "goToDefinition":
                     response = lsp_client.call(
@@ -254,9 +259,7 @@ def run_agent_loop(client: OpenAI, messages: list[dict[str, str]]):
                         {
                             "method": "textDocument/definition",
                             "params": {
-                                "textDocument": {
-                                    "uri": (Path.cwd() / args["filePath"]).as_uri()
-                                },
+                                "textDocument": {"uri": file_path.as_uri()},
                                 "position": {
                                     "line": args["line"] - 1,
                                     "character": args["character"] - 1,
@@ -279,9 +282,7 @@ def run_agent_loop(client: OpenAI, messages: list[dict[str, str]]):
                         {
                             "method": "textDocument/references",
                             "params": {
-                                "textDocument": {
-                                    "uri": (Path.cwd() / args["filePath"]).as_uri()
-                                },
+                                "textDocument": {"uri": file_path.as_uri()},
                                 "position": {
                                     "line": args["line"] - 1,
                                     "character": args["character"] - 1,
