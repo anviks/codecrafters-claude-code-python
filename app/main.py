@@ -3,7 +3,6 @@ import itertools
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 
@@ -149,6 +148,7 @@ def run_agent_loop(client: OpenAI, messages: list[dict[str, str]]):
             print("LSP client connected", file=sys.stderr)
     except Exception as e:
         print(f"Error initializing LSP client: {e}", file=sys.stderr)
+        raise
 
     while True:
         chat = client.chat.completions.create(
@@ -224,13 +224,48 @@ def run_agent_loop(client: OpenAI, messages: list[dict[str, str]]):
                         {"role": "tool", "tool_call_id": call.id, "content": body}
                     )
             elif call.function.name == "LSP":
+                if not lsp_client:
+                    raise RuntimeError("CODECRAFTERS_LSP_URL not set")
+
                 args = json.loads(call.function.arguments)
 
+                lsp_client.call(
+                    "notify",
+                    {
+                        "method": "textDocument/didOpen",
+                        "params": {
+                            "textDocument": {
+                                "uri": (Path.cwd() / args["filePath"]).as_uri(),
+                                "languageId": "python",
+                                "version": 1,
+                                "text": (Path.cwd() / args["filePath"]).read_text(),
+                            },
+                        },
+                    },
+                )
+
+                response = lsp_client.call(
+                    "request",
+                    {
+                        "method": "textDocument/definition",
+                        "params": {
+                            "textDocument": {
+                                "uri": (Path.cwd() / args["filePath"]).as_uri()
+                            },
+                            "position": {
+                                "line": args["line"] - 1,
+                                "character": args["character"] - 1,
+                            },
+                        },
+                    },
+                )
+
+                start = response["range"]["start"]
                 messages.append(
                     {
                         "role": "tool",
                         "tool_call_id": call.id,
-                        "content": "LSP is not implemented yet",
+                        "content": f"{response["uri"].removeprefix(Path.cwd().as_uri() + '/')} at {start["line"] + 1}:{start["character"] + 1}",
                     }
                 )
 
